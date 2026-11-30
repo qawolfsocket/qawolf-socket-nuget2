@@ -1,0 +1,1 @@
+# qawolf-socket-nuget2
