@@ -1,0 +1,65 @@
+name: Publish to NuGet
+
+# Runs when the Socket flows create a release (tag = the version exactly, e.g. "1.0.87", no "v").
+# Publishes with NuGet trusted publishing: no NuGet API key is stored here.
+# Builds the same three files the flows packed on the QA Wolf runner
+# (prepareNuspecWorkingDirectory + packNuspec in the Socket repo) and sends
+# the same request pushNugetPackage sent; only the key's source changes.
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets GitHub prove to nuget.org that this run comes from this repo
+    env:
+      PKG: qawolf-socket-nuget2
+      TAG_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Build the package for the release's version
+        run: |
+          VER="$TAG_NAME"
+          # The flows read versions as three plain numbers; a tag like "v1.0.87" would break the next daily.
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag '$VER' is not a plain version like 1.0.87"; exit 1; }
+          mkdir -p build/lib/netstandard2.0 out
+          cd build
+          cat > "$PKG.nuspec" <<NUSPEC
+          <?xml version="1.0"?>
+          <package>
+            <metadata>
+              <id>$PKG</id>
+              <version>$VER</version>
+              <authors>QA Wolf</authors>
+              <owners>QA Wolf</owners>
+              <requireLicenseAcceptance>false</requireLicenseAcceptance>
+              <description>NuGet test package for QA Wolf automation</description>
+              <tags>qa testing automation</tags>
+              <dependencies>
+                <dependency id="Lodash" version="[4.17.21]" />
+              </dependencies>
+              <readme>README.md</readme>
+            </metadata>
+          </package>
+          NUSPEC
+          printf 'placeholder' > lib/netstandard2.0/qawolf.dll
+          printf 'NuGet test package for QA Wolf automation' > README.md
+          zip -X -D -9 "../out/$PKG.$VER.nupkg" "$PKG.nuspec" lib/netstandard2.0/qawolf.dll README.md
+      - name: Get a one-hour NuGet key for this run
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: qawolf_socket_nuget
+      - name: Push to nuget.org
+        env:
+          NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          VER="$TAG_NAME"
+          curl --fail-with-body -sS -X PUT \
+            -H "X-NuGet-ApiKey: $NUGET_KEY" \
+            -H "X-NuGet-Client-Version: 6.0.0" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@out/$PKG.$VER.nupkg" \
+            https://www.nuget.org/api/v2/package
